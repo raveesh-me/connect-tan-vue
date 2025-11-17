@@ -26,7 +26,7 @@ type ServiceDefinition = {
     methods: Record<string, ServiceMethodDescriptor> | ServiceMethodDescriptor[];
 };
 
-export function wrapClientWithQuery<TService extends ServiceDefinition>(
+export function createClientWithQuery<TService extends ServiceDefinition>(
     service: TService,
     transport: Transport
 ) {

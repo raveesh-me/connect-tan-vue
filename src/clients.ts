@@ -1,7 +1,7 @@
 import { ElizaService } from "../gen/proto/connectrpc/eliza/eliza.v1_pb";
 import { createConnectTransport } from "@connectrpc/connect-web";
-import { wrapClientWithQuery } from "./rpc_query_wrappers";
-export * from "./rpc_query_wrappers";
+import { createClientWithQuery } from "./createClientWithQuery";
+export * from "./createClientWithQuery";
 
 // The transport defines what type of endpoint we're hitting.
 // In our example we'll be communicating with a Connect endpoint.
@@ -14,5 +14,5 @@ const transport = createConnectTransport({
   
 // Here we make the client itself, combining the service
 // definition with the transport, and wrap it with query helpers.
-export const elizaClient = wrapClientWithQuery(ElizaService, transport);
+export const elizaClient = createClientWithQuery(ElizaService, transport);
 /// this is where we can export all module clients from??
