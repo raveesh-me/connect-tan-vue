@@ -1,18 +1,13 @@
 <script setup lang="ts">
 import { ref } from "vue";
-import { wrapClientWithQuery } from "./rpc_query_wrappers";
 import { elizaClient } from "./clients";
-import { ElizaService } from "../gen/proto/connectrpc/eliza/eliza.v1_pb";
 
 // State
 const inputValue = ref("");
 const messages = ref<{ fromMe: boolean; message: string }[]>([]);
 
-// Wrap the client
-const client = wrapClientWithQuery(elizaClient, ElizaService);
-
-// Create mutation during setup (Vue Query hook called here, in setup)
-const sayMutation = client.say.mutation({
+// The exported client is already wrapped with query helpers.
+const sayMutation = (elizaClient as any).say.useMutation({
   onSuccess: (response: any) => {
     // Add Eliza response
     messages.value.push({
