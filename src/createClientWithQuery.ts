@@ -1,132 +1,140 @@
-
-import { createClient } from "@connectrpc/connect";
-import type { Transport } from "@connectrpc/connect";
-
-// useRpc.ts
-import {
-    useQuery,
-    useMutation,
-    useInfiniteQuery,
-} from "@tanstack/vue-query";
-
 import type {
-    UseQueryOptions,
-    UseMutationOptions,
-    UseInfiniteQueryOptions,
+  DescMessage,
+  DescMethodServerStreaming,
+  DescMethodUnary,
+  DescService,
+  MessageInitShape,
+  MessageShape,
+} from "@bufbuild/protobuf";
+import {
+  createClient,
+  type CallOptions,
+  type Client,
+  type ConnectError,
+  type Transport,
+} from "@connectrpc/connect";
+import {
+  useMutation,
+  useQuery,
+  type UseMutationOptions,
+  type UseMutationReturnType,
+  type UseQueryOptions,
+  type UseQueryReturnType,
 } from "@tanstack/vue-query";
+import type { Ref } from "vue";
 
-type AnyFn = (...args: any[]) => any;
+/** The key a call is cached under. The service's full name keeps two services' methods of one name apart. */
+export type RpcQueryKey = readonly [service: string, method: string, params: unknown];
 
-type ServiceMethodDescriptor = {
-    name?: string;
-    methodKind?: string;
-};
+/**
+ * TanStack's options without the ref they may come in: Omit on a union with
+ * Ref keeps only the keys both have, which is none of the options.
+ */
+type Plain<Options> = Options extends Ref ? never : Options extends (...args: never[]) => unknown ? never : Options;
 
-type ServiceDefinition = {
-    methods: Record<string, ServiceMethodDescriptor> | ServiceMethodDescriptor[];
-};
+/** useQuery's options, but for the key and the function, which the client sets. */
+export type RpcQueryOptions<Data> = Omit<
+  Plain<UseQueryOptions<Data, ConnectError, Data, Data, RpcQueryKey>>,
+  "queryKey" | "queryFn"
+>;
 
-export function createClientWithQuery<TService extends ServiceDefinition>(
-    service: TService,
-    transport: Transport
-) {
-    const client = createClient(service as any, transport);
-    const cache = new Map<PropertyKey, AnyFn>();
-    const methodMap = normalizeMethods(service.methods);
+/** useMutation's options, but for the function, which the client sets. */
+export type RpcMutationOptions<Data, Variables> = Omit<
+  Plain<UseMutationOptions<Data, ConnectError, Variables>>,
+  "mutationFn"
+>;
 
-    return new Proxy(client, {
-        get(target, prop, receiver) {
-            // Preserve existing properties (transport, etc.)
-            if (cache.has(prop)) {
-                return cache.get(prop as PropertyKey);
-            }
-
-            const value = Reflect.get(target, prop, receiver);
-            if (typeof value !== "function") {
-                return value;
-            }
-
-            const method = value.bind(target) as AnyFn;
-            const def = methodMap[prop as string];
-            const kind = def?.methodKind ?? "unary";
-
-            const enhanced = enhanceMethodWithQueries(prop as string, method, kind);
-            cache.set(prop as PropertyKey, enhanced);
-            return enhanced;
-        },
-    }) as typeof client;
+/** What a unary method has beside the call itself. */
+export interface UnaryHooks<I extends DescMessage, O extends DescMessage> {
+  useQuery(
+    params: MessageInitShape<I>,
+    options?: RpcQueryOptions<MessageShape<O>>,
+  ): UseQueryReturnType<MessageShape<O>, ConnectError>;
+  useMutation(
+    options?: RpcMutationOptions<MessageShape<O>, MessageInitShape<I>>,
+  ): UseMutationReturnType<MessageShape<O>, ConnectError, MessageInitShape<I>, unknown>;
 }
 
-function normalizeMethods(
-    methods: ServiceDefinition["methods"]
-): Record<string, ServiceMethodDescriptor> {
-    if (Array.isArray(methods)) {
-        return methods.reduce<Record<string, ServiceMethodDescriptor>>(
-            (acc, method) => {
-                if (method?.name) {
-                    acc[method.name] = method;
-                }
-                return acc;
+/** What a server-streaming method has beside the call: the whole stream, read to its end, as one list. */
+export interface ServerStreamHooks<I extends DescMessage, O extends DescMessage> {
+  useQuery(
+    params: MessageInitShape<I>,
+    options?: RpcQueryOptions<MessageShape<O>[]>,
+  ): UseQueryReturnType<MessageShape<O>[], ConnectError>;
+}
+
+/** A Connect client whose unary and server-streaming methods carry their hooks. */
+export type ClientWithQuery<S extends DescService> = {
+  [K in keyof Client<S>]: Client<S>[K] &
+    (S["method"][K] extends DescMethodUnary<infer I, infer O>
+      ? UnaryHooks<I, O>
+      : S["method"][K] extends DescMethodServerStreaming<infer I, infer O>
+        ? ServerStreamHooks<I, O>
+        : unknown);
+};
+
+type Call = (params: unknown, options?: CallOptions) => unknown;
+
+/**
+ * Returns the Connect client of service, with TanStack Query hooks on its
+ * methods: useQuery and useMutation on a unary method, useQuery on a
+ * server-streaming one, none on client- and bidi-streaming ones.
+ */
+export function createClientWithQuery<S extends DescService>(
+  service: S,
+  transport: Transport,
+): ClientWithQuery<S> {
+  const client = createClient(service, transport) as Record<string, Call>;
+  const out: Record<string, unknown> = {};
+  for (const method of service.methods) {
+    // The client names a method by its localName (say), not its proto name (Say).
+    const call = client[method.localName];
+    if (!call) continue;
+    const queryKey = (params: unknown): RpcQueryKey => [service.typeName, method.name, params];
+    out[method.localName] = Object.assign(
+      (params: unknown, options?: CallOptions) => call(params, options),
+      hooksFor(method.methodKind, call, queryKey),
+    );
+  }
+  return out as ClientWithQuery<S>;
+}
+
+function hooksFor(
+  kind: DescService["methods"][number]["methodKind"],
+  call: Call,
+  queryKey: (params: unknown) => RpcQueryKey,
+): object {
+  switch (kind) {
+    case "unary":
+      return {
+        useQuery: (params: unknown, options?: object) =>
+          useQuery({
+            ...options,
+            queryKey: queryKey(params),
+            queryFn: ({ signal }) => call(params, { signal }),
+          }),
+        useMutation: (options?: object) =>
+          useMutation({
+            ...options,
+            mutationFn: async (params: unknown) => call(params),
+          }),
+      };
+    case "server_streaming":
+      return {
+        useQuery: (params: unknown, options?: object) =>
+          useQuery({
+            ...options,
+            queryKey: queryKey(params),
+            queryFn: async ({ signal }) => {
+              const items: unknown[] = [];
+              for await (const item of call(params, { signal }) as AsyncIterable<unknown>) {
+                items.push(item);
+              }
+              return items;
             },
-            {}
-        );
-    }
-    return methods ?? {};
-}
-
-function enhanceMethodWithQueries(
-    methodName: string,
-    method: AnyFn,
-    kind: string
-) {
-    switch (kind) {
-        case "server_streaming": {
-            const callable = method as AnyFn;
-            (callable as any).useInfiniteQuery = (
-                params: any,
-                options?: Omit<UseInfiniteQueryOptions<any>, "queryKey" | "queryFn">
-            ) =>
-                useInfiniteQuery({
-                    ...options,
-                    queryKey: [methodName, params] as any,
-                    queryFn: async ({ pageParam }: { pageParam: unknown }) => {
-                        const stream = (await method({
-                            ...params,
-                            pageParam,
-                        })) as AsyncIterable<any>;
-                        const results: any[] = [];
-                        for await (const item of stream) {
-                            results.push(item);
-                        }
-                        return results;
-                    },
-                } as any);
-            return callable;
-        }
-        case "bidi_streaming": {
-            // Bidirectional streaming is returned as-is.
-            return method;
-        }
-        case "unary":
-        default: {
-            const callable = method as AnyFn;
-            (callable as any).useQuery = (
-                params: any,
-                options?: UseQueryOptions<any>
-            ) =>
-                useQuery({
-                    queryKey: [methodName, params],
-                    queryFn: () => method(params),
-                    ...options,
-                });
-            (callable as any).useMutation = (
-                options?: UseMutationOptions<any, any, any>
-            ) =>
-                useMutation({
-                    mutationFn: (params: any) => method(params),
-                    ...options,
-                });
-            return callable;
-        }
-    }
+          }),
+      };
+    default:
+      return {};
+  }
 }
