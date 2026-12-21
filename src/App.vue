@@ -7,8 +7,8 @@ const inputValue = ref("");
 const messages = ref<{ fromMe: boolean; message: string }[]>([]);
 
 // The exported client is already wrapped with query helpers.
-const sayMutation = (elizaClient as any).say.useMutation({
-  onSuccess: (response: any) => {
+const sayMutation = elizaClient.say.useMutation({
+  onSuccess: (response) => {
     // Add Eliza response
     messages.value.push({
       fromMe: false,
